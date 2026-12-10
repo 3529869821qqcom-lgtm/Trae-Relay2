@@ -7,7 +7,7 @@
 在原来项目作者：https://github.com/Santonin205/Trae-Relay
 的基础上加了破甲
 
-<img width="360" alt="image" src="https://github.com/user-attachments/assets/ae8e837b-ea2b-4efe-9c84-67f4b77a4d4e" />
+<img width="600" height="600"   alt="image" src="https://github.com/user-attachments/assets/ae8e837b-ea2b-4efe-9c84-67f4b77a4d4e" />
 
 
 
