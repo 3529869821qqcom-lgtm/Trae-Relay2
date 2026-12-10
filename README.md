@@ -7,7 +7,7 @@
 在原来项目作者：https://github.com/Santonin205/Trae-Relay
 的基础上加了破甲
 
-<img width="360" height="804" alt="image" src="https://github.com/user-attachments/assets/ae8e837b-ea2b-4efe-9c84-67f4b77a4d4e" />
+<img width="360" alt="image" src="https://github.com/user-attachments/assets/ae8e837b-ea2b-4efe-9c84-67f4b77a4d4e" />
 
 
 
@@ -17,5 +17,5 @@
 
 
 
-<img width="360" height="2048" alt="打赏图生成与咖啡邀请 (1)" src="https://github.com/user-attachments/assets/dcb90d47-31f7-4e55-8dcb-7fc6cb84b5c5" />
+<img width="360" alt="打赏图生成与咖啡邀请 (1)" src="https://github.com/user-attachments/assets/dcb90d47-31f7-4e55-8dcb-7fc6cb84b5c5" />
 
