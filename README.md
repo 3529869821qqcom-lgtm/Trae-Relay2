@@ -1,6 +1,7 @@
 # Trae-Relay2
 下载链接:
-> 百度网盘: https://pan.baidu.com/s/1XAlcKsHNwjE6BKxEm2eVjA?pwd=6666 
+> 百度网盘: https://pan.baidu.com/s/1XAlcKsHNwjE6BKxEm2eVjA?pwd=6666
+
 > 夸克:https://pan.quark.cn/s/cdf23d35f578?pwd=C7nf
 
 在原来项目作者：https://github.com/Santonin205/Trae-Relay
