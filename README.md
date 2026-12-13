@@ -4,6 +4,12 @@
 
 > 夸克:https://pan.quark.cn/s/cdf23d35f578?pwd=C7nf
 
+>作者TRAE版本是3.4.30可选：TRAE禁止自动更新升级+自定义积分显示区域覆盖右上角IDE
+
+>百度网盘: https://pan.baidu.com/s/19SI7raQrqJAxY0Qwk3-RDw?pwd=6666
+
+>夸克网盘：https://pan.quark.cn/s/463cf8de921d?pwd=qLVY
+
 >兄弟项目:WorkBuddy反代:https://github.com/3529869821qqcom-lgtm/WorkBuddyRelay
 
 在原来项目作者：https://github.com/Santonin205/Trae-Relay
