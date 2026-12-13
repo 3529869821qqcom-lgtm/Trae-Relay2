@@ -4,7 +4,7 @@
 
 > 夸克:https://pan.quark.cn/s/cdf23d35f578?pwd=C7nf
 
->作者TRAE版本是3.4.30可选：TRAE禁止自动更新升级+自定义积分显示区域覆盖右上角IDE
+>作者TRAE版本是3.4.30可选安装补丁来禁止更新：TRAE禁止自动更新升级+自定义积分显示区域覆盖右上角IDE
 
 >百度网盘: https://pan.baidu.com/s/19SI7raQrqJAxY0Qwk3-RDw?pwd=6666
 
