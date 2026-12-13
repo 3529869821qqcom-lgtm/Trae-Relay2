@@ -4,6 +4,8 @@
 
 > 夸克:https://pan.quark.cn/s/cdf23d35f578?pwd=C7nf
 
+>兄弟项目:WorkBuddy反代:https://github.com/3529869821qqcom-lgtm/WorkBuddyRelay
+
 在原来项目作者：https://github.com/Santonin205/Trae-Relay
 的基础上加了破甲
 
