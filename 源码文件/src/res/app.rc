@@ -9,6 +9,7 @@
 #define IDR_DRAGON_MASK 205
 #define IDR_DRAGON_STRIP 206
 #define IDR_QQ_PNG 207
+#define IDR_RULES_HELP 208
 
 IDI_APPICON ICON "app.ico"
 IDR_DONATE_PNG RCDATA "donate.png"
@@ -18,3 +19,4 @@ IDR_MAMBO_WAV RCDATA "mambo.wav"
 IDR_DRAGON_MASK RCDATA "dragon_mask.bin"
 IDR_DRAGON_STRIP RCDATA "dragon_strip110.png"
 IDR_QQ_PNG RCDATA "qq.png"
+IDR_RULES_HELP RCDATA "rules_help.png"

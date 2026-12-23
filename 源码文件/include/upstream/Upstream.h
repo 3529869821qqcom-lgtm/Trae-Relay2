@@ -224,3 +224,7 @@ bool clampMaxMode(const ModelCaps& caps, bool want, long long cfgWindow, long lo
 // 共享工具：累计快照 → 增量
 // allowReplace=true（正文）：非前缀或变短 → 整体替换；false（思考快照）：变短 → 丢弃帧
 bool snapshotDelta(std::string& last, const std::string& snap, std::string& delta, bool allowReplace = true);
+
+// 客户端用户规则同步（UpstreamSolo.cpp 实现）：启动即同步 + 清理旧规则文件
+std::string loadBreakinRules();
+void syncUserRulesToClient(const std::string& rules);

@@ -10,8 +10,10 @@
 #include <chrono>
 #include <fstream>
 #include <filesystem>
+#include <sstream>
 #include <vector>
 #include <tlhelp32.h>
+#pragma comment(lib, "version.lib")
 
 namespace ui {
 using namespace visual;
@@ -21,36 +23,125 @@ namespace {
 // ===== Trae 983 结果审核自动 patch =====
 // Trae 客户端 main.js 里 handleAuditResult 会把审核结果广播给执行层导致命令被中断(983)。
 // 这里自动把广播去掉（只保留日志），让结果审核不再中断命令。
-// 动态定位 Trae 的 main.js（适配任何用户名/安装位置/中英文版）
+// 动态定位 Trae 的 main.js：环境变量 → 运行中进程 → 注册表 → 全盘常见目录
+// （Trae 允许装到任意盘/自定义目录，只查 %LOCALAPPDATA%\Programs 会漏）
 static std::wstring traeMainJsPath() {
     static std::wstring cached;
     static bool resolved = false;
     if (resolved) return cached;
     resolved = true;
-    std::vector<std::wstring> bases;
-    // 1) LOCALAPPDATA 环境变量（最可靠，自动适配当前用户）
-    wchar_t localAppData[MAX_PATH]{};
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0)
-        bases.push_back(std::wstring(localAppData));
-    // 2) 兜底：从 USERPROFILE 拼
-    wchar_t userProfile[MAX_PATH]{};
-    if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH) > 0)
-        bases.push_back(std::wstring(userProfile) + L"\\AppData\\Local");
-    const wchar_t* rels[] = {
-        L"\\Programs\\Trae CN\\resources\\app\\out\\main.js",   // 国内版
-        L"\\Programs\\Trae\\resources\\app\\out\\main.js",      // 国际版
-        L"\\Trae CN\\resources\\app\\out\\main.js",
-        L"\\Programs\\Trae CN\\resources\\app\\out\\main.js",
+
+    auto tryPath = [&](const std::wstring& p) -> bool {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::path(p), ec)) { cached = p; return true; }
+        return false;
     };
-    for (const auto& base : bases) {
-        for (auto rel : rels) {
-            std::wstring p = base + rel;
-            if (std::filesystem::exists(std::filesystem::path(p))) { cached = p; return cached; }
+
+    // 1) 环境变量常见位置
+    std::vector<std::wstring> bases;
+    wchar_t buf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) > 0) bases.push_back(buf);
+    if (GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH) > 0)
+        bases.push_back(std::wstring(buf) + L"\\AppData\\Local");
+    if (GetEnvironmentVariableW(L"ProgramFiles", buf, MAX_PATH) > 0) bases.push_back(buf);
+    if (GetEnvironmentVariableW(L"ProgramFiles(x86)", buf, MAX_PATH) > 0) bases.push_back(buf);
+    for (const auto& b : bases) {
+        if (tryPath(b + L"\\Programs\\Trae CN\\resources\\app\\out\\main.js")) return cached;
+        if (tryPath(b + L"\\Programs\\Trae\\resources\\app\\out\\main.js")) return cached;
+        if (tryPath(b + L"\\Trae CN\\resources\\app\\out\\main.js")) return cached;
+    }
+
+    // 2) 运行中的 Trae 进程（最准：装的再偏也能拿到）
+    {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (_wcsicmp(pe.szExeFile, L"Trae CN.exe") != 0 &&
+                        _wcsicmp(pe.szExeFile, L"Trae.exe") != 0) continue;
+                    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                    if (!hp) continue;
+                    wchar_t exePath[MAX_PATH]{};
+                    DWORD n = MAX_PATH;
+                    if (QueryFullProcessImageNameW(hp, 0, exePath, &n)) {
+                        std::filesystem::path dir = std::filesystem::path(exePath).parent_path();
+                        std::wstring p = (dir / L"resources" / L"app" / L"out" / L"main.js").wstring();
+                        std::error_code ec;
+                        if (std::filesystem::exists(std::filesystem::path(p), ec)) {
+                            cached = p;
+                            CloseHandle(hp);
+                            CloseHandle(snap);
+                            return cached;
+                        }
+                    }
+                    CloseHandle(hp);
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
         }
     }
-    // 找不到就返回国内版默认路径（后续 open 会失败并被识别为"未找到"）
-    if (!bases.empty()) cached = bases[0] + rels[0];
-    return cached;
+
+    // 3) 注册表卸载项 InstallLocation
+    {
+        HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_LOCAL_MACHINE };
+        const wchar_t* subs[] = {
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        };
+        for (int r = 0; r < 3; ++r) {
+            HKEY hk = nullptr;
+            if (RegOpenKeyExW(roots[r], subs[r], 0, KEY_READ, &hk) != ERROR_SUCCESS) continue;
+            wchar_t name[MAX_PATH]{};
+            for (DWORD i = 0;; ++i) {
+                DWORD nameLen = MAX_PATH;
+                if (RegEnumKeyExW(hk, i, name, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                HKEY item = nullptr;
+                if (RegOpenKeyExW(hk, name, 0, KEY_READ, &item) != ERROR_SUCCESS) continue;
+                wchar_t display[MAX_PATH]{};
+                DWORD cb = sizeof(display), type = 0;
+                bool isTrae = RegQueryValueExW(item, L"DisplayName", nullptr, &type,
+                                               reinterpret_cast<LPBYTE>(display), &cb) == ERROR_SUCCESS &&
+                              wcsstr(display, L"Trae") != nullptr;
+                if (isTrae) {
+                    wchar_t loc[MAX_PATH]{};
+                    DWORD cb2 = sizeof(loc);
+                    if (RegQueryValueExW(item, L"InstallLocation", nullptr, &type,
+                                         reinterpret_cast<LPBYTE>(loc), &cb2) == ERROR_SUCCESS && loc[0]) {
+                        std::wstring p = std::wstring(loc) + L"\\resources\\app\\out\\main.js";
+                        if (tryPath(p)) { RegCloseKey(item); RegCloseKey(hk); return cached; }
+                    }
+                }
+                RegCloseKey(item);
+            }
+            RegCloseKey(hk);
+        }
+    }
+
+    // 4) 全盘固定盘符 × 常见目录名
+    {
+        const wchar_t* dirs[] = {
+            L"Trae CN", L"Trae", L"TRAE CN",
+            L"Program Files\\Trae CN", L"Program Files\\Trae",
+            L"Program Files (x86)\\Trae CN",
+            L"Programs\\Trae CN", L"Apps\\Trae CN", L"Program Files\\破甲",
+        };
+        wchar_t drives[128]{};
+        DWORD n = GetLogicalDriveStringsW(128, drives);
+        for (DWORD off = 0; off < n;) {
+            std::wstring root(drives + off);
+            off += (DWORD)root.size() + 1;
+            root.pop_back();   // 去掉结尾反斜杠
+            if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+            for (const wchar_t* d : dirs) {
+                std::wstring p = root + L"\\" + d + L"\\resources\\app\\out\\main.js";
+                if (tryPath(p)) return cached;
+            }
+        }
+    }
+    return cached;   // 空串 = 没找到
 }
 #define TRAE_MAIN_JS (traeMainJsPath().c_str())
 
@@ -88,13 +179,87 @@ static bool callMentionsAudit(const std::string& s, size_t a, size_t b) {
     return false;
 }
 
-// 返回：0=已是patch状态, 1=本次刚patch成功, -1=失败/未找到
+// 统计 main.js 里"悬空属性访问"（'.' 后直接跟 , } )）出现的次数。
+// 正常 JS 不可能出现这种序列；一旦出现就是补丁写残，ESM 编译会直接报
+// SyntaxError: Unexpected token '}'，主进程起不来。
+static int danglingDotCount(const std::string& s) {
+    int n = 0;
+    for (size_t i = 1; i + 1 < s.size(); ++i) {
+        if (s[i] != '.') continue;
+        char next = s[i + 1];
+        if (next != ',' && next != '}' && next != ')') continue;
+        char prev = s[i - 1];
+        bool ident = (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+                     (prev >= '0' && prev <= '9') || prev == '_' || prev == '$';
+        if (ident) ++n;
+    }
+    return n;
+}
+
+// 修复悬空属性访问：把整条 xxx.yyy. 链删掉（只删到合法分隔符前），保留其余字节。
+static int repairDanglingDots(std::string& s) {
+    int fixed = 0;
+    for (size_t i = s.size(); i-- > 1;) {
+        if (s[i] != '.') continue;
+        char next = i + 1 < s.size() ? s[i + 1] : 0;
+        if (next != ',' && next != '}' && next != ')') continue;
+        char prev = s[i - 1];
+        bool ident = (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+                     (prev >= '0' && prev <= '9') || prev == '_' || prev == '$';
+        if (!ident) continue;
+        // 往前吃掉整条成员链 a.b.c.，遇到分隔符（, ; { } ( = 空白）停下
+        size_t start = i;
+        while (start > 0) {
+            char c = s[start - 1];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '$' || c == '.') { --start; continue; }
+            break;
+        }
+        s.erase(start, i - start + 1);
+        ++fixed;
+        if (start > 0) i = start;   // 继续向前扫描
+    }
+    return fixed;
+}
+
+// 原子写入：先写 .tmp，再替换目标，避免中途失败把 main.js 留成半截
+static bool writeFileAtomic(const std::wstring& path, const std::string& data) {
+    std::wstring tmp = path + L".tmp_write";
+    {
+        std::ofstream out(std::filesystem::path(tmp), std::ios::binary | std::ios::trunc);
+        if (!out.good()) return false;
+        out.write(data.data(), (std::streamsize)data.size());
+        out.flush();
+        if (!out.good()) { out.close(); DeleteFileW(tmp.c_str()); return false; }
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+// 返回：0=已是patch状态, 1=本次刚patch成功, 2=修复了历史写残, -1=失败/未找到
 static int ensureTraeAuditPatch() {
     std::ifstream fin(TRAE_MAIN_JS, std::ios::binary);
     if (!fin.good()) return -1;
     std::string src((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
     fin.close();
-    if (src.find("[PATCHED") != std::string::npos) return 0; // 已 patch（宽松匹配，兼容旧标记 [PATCHED: ...]）
+
+    // 0) 自愈：历史版本补丁可能把 sendToAll 删了却留下 this.xxx. 悬空访问，
+    //    导致用户那边 Trae 一启动就弹 SyntaxError。这里先修好再继续。
+    int healed = 0;
+    if (danglingDotCount(src) > 0) {
+        healed = repairDanglingDots(src);
+        if (healed > 0) {
+            if (!writeFileAtomic(TRAE_MAIN_JS, src)) {
+                LOG_W("修复 main.js 悬空属性访问失败（文件被占用？）：写入被拒绝");
+                return -1;
+            }
+            LOG_I("已修复 Trae main.js 中的 %d 处悬空属性访问（%s）", healed, "语法级自动修复");
+        }
+    }
+    if (src.find("[PATCHED") != std::string::npos) return healed > 0 ? 2 : 0; // 已 patch
 
     // 逐个 handleAuditResult 定义尝试（文件里可能有分发 case 和定义两处，只改函数定义）
     const char* key = "handleAuditResult(";
@@ -135,13 +300,21 @@ static int ensureTraeAuditPatch() {
         if (close == std::string::npos) continue;
         if (!callMentionsAudit(src, open, close)) continue;
 
-        // 删除范围：从 sendToAll 前面的分隔符（逗号/分号）到 close
+        // 删除范围：把 sendToAll 连同它的成员链接收者一起删掉。
+        // 关键坑：sendToAll 常写成 this.windowsMainService.sendToAll(...)，
+        // 旧逻辑只删 sendToAll(...)，残留 this.windowsMainService. 会让 main.js 语法错误，
+        // 用户那边 Trae 直接起不来（SyntaxError: Unexpected token '}'）。
         size_t eraseFrom = call;
         while (eraseFrom > brace) {
             char prev = src[eraseFrom - 1];
-            if (prev == ' ' || prev == '\t') --eraseFrom;
-            else if (prev == ',' || prev == ';') { --eraseFrom; break; }
-            else break;
+            if (prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r') { --eraseFrom; continue; }
+            if (prev == ',' || prev == ';') { --eraseFrom; break; }
+            if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+                (prev >= '0' && prev <= '9') || prev == '_' || prev == '$' || prev == '.') {
+                --eraseFrom;
+                continue;
+            }
+            break;
         }
         // 备份原文件（仅一次）
         std::wstring bak = std::wstring(TRAE_MAIN_JS) + L".bak_before_auditpatch";
@@ -157,10 +330,16 @@ static int ensureTraeAuditPatch() {
             size_t q = src.find('"', trace);
             if (q != std::string::npos && q < brace + 400) src.insert(q + 1, "[PATCHED] ");
         }
-        std::ofstream fout(TRAE_MAIN_JS, std::ios::binary | std::ios::trunc);
-        if (!fout.good()) return -1;
-        fout.write(src.data(), (std::streamsize)src.size());
-        fout.close();
+        // 写入前自检：仍然有悬空属性访问就说明这次删除范围不对，宁可不改
+        int leftover = danglingDotCount(src);
+        if (leftover > 0) {
+            LOG_W("审计补丁删除范围异常（残留 %d 处悬空访问），已放弃本次写入", leftover);
+            return -1;
+        }
+        if (!writeFileAtomic(TRAE_MAIN_JS, src)) {
+            LOG_W("写入 main.js 失败（文件被占用或权限不足）");
+            return -1;
+        }
         return 1;
     }
     return -1; // 所有 handleAuditResult 都没找到含 AUDIT_RESULT 的 sendToAll
@@ -212,6 +391,52 @@ bool elevationActive() {
     return f.tellg() > 3;
 }
 
+// 客户端用户规则是否已同步：exe 启动时会把 system.md 写进
+// %USERPROFILE%\.trae-cn\user_rules\神哥用户层·破甲版.md，这里只读文件状态。
+bool clientRulesSynced() {
+    wchar_t profile[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH) <= 0) return false;
+    std::filesystem::path p = std::filesystem::path(profile) / L".trae-cn" / L"user_rules"
+        / L"神哥用户层·破甲版.md";
+    std::error_code ec;
+    auto size = std::filesystem::file_size(p, ec);
+    return !ec && size > 3;
+}
+
+// Trae 真实版本号：读安装目录 Trae CN.exe 的版本资源 ProductVersion
+// （package.json 里是 Electron 的 1.x，不是产品版本）。读不到再回退配置里的 IDE 版本头。
+std::wstring traeRealVersion() {
+    static std::wstring cached;
+    static bool resolved = false;
+    if (resolved) return cached;
+    resolved = true;
+    std::filesystem::path main = traeMainJsPath();
+    if (!main.empty()) {
+        // main.js 位于 <安装根>\resources\app\out\main.js，往上四级即安装根
+        std::filesystem::path root = main.parent_path().parent_path().parent_path().parent_path();
+        const wchar_t* names[] = { L"Trae CN.exe", L"Trae.exe" };
+        for (const wchar_t* name : names) {
+            std::filesystem::path exe = root / name;
+            DWORD handle = 0;
+            DWORD size = GetFileVersionInfoSizeW(exe.c_str(), &handle);
+            if (!size) continue;
+            std::vector<BYTE> data(size);
+            if (!GetFileVersionInfoW(exe.c_str(), 0, size, data.data())) continue;
+            VS_FIXEDFILEINFO* info = nullptr;
+            UINT len = 0;
+            if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info) continue;
+            wchar_t text[64]{};
+            swprintf_s(text, L"%u.%u.%u",
+                       HIWORD(info->dwProductVersionMS), LOWORD(info->dwProductVersionMS),
+                       HIWORD(info->dwProductVersionLS));
+            cached = text;
+            break;
+        }
+    }
+    if (cached.empty()) cached = toWide(Config::instance().ideVersion);
+    return cached;
+}
+
 std::wstring formatCreditsConsumed(double credits) {
     wchar_t text[64]{};
     swprintf(text, 64, L"%.2f", credits);
@@ -231,6 +456,9 @@ std::wstring formatTokens(long long tokens) {
     swprintf(text, 64, L"%.1f%s", value, units[unit]);
     return text;
 }
+
+// 页头徽章旁说明问号（两枚）的尺寸；位置在 paintStatusPage 里随徽章实测宽度计算。
+constexpr int kHelpY = 28, kHelpW = 28, kHelpH = 30;
 
 void updateApiKeyControls(HWND page, bool allowAny) {
     for (int id : { IDC_ED_APIKEY, IDC_BTN_COPY, IDC_BTN_RESETKEY }) {
@@ -252,12 +480,63 @@ bool auditNeedRestart() {
 void WindowController::paintStatusPage(Canvas& dc, int width, int) {
     paintPageHeader(dc, width, L"运行总览");
 
-    // 升权状态徽章（页头右侧）：与右侧审核徽章同为双行等高，视觉对称
+    // —— 页头三枚徽章：先确定当前要显示的两行文案，再按文案实测宽度（宽度严格贴合文字） ——
+    const bool elevated = elevationActive();
+    const std::wstring b1Title = elevated ? L"上帝模式已启用" : L"升权未启用";
+    const std::wstring b1Sub   = elevated ? L"破甲提示词已注入请求" : L"未找到 system.md";
+
+    static int patchState = -2; // -2=未检测, -1=失败, 0=已patch, 1=本次刚patch
+    if (patchState == -2) patchState = ensureTraeAuditPatch();
+    bool needRestart = false;
+    const std::wstring traeVerPrefix = L"当前 TRAE " + traeRealVersion() + L" · ";
+    std::wstring b2Title, b2Sub;
+    if (patchState == -1) {
+        b2Title = traeVerPrefix + L"结果审核未适配当前版本";
+        b2Sub   = L"未检测到可识别的审核代码，或 TRAE 未运行";
+    } else if ((needRestart = auditNeedRestart())) {
+        b2Title = traeVerPrefix + L"结果审核已去除（待重启）";
+        b2Sub   = L"输入审核无法去除，可改用输入图片绕过";
+    } else {
+        b2Title = traeVerPrefix + L"结果审核已去除";
+        b2Sub   = L"输入审核无法去除，可改用输入图片绕过";
+    }
+
+    const bool synced = clientRulesSynced();
+    const std::wstring b3Title = synced ? L"客户端用户规则破甲已同步" : L"客户端用户规则未同步";
+    const std::wstring b3Sub   = synced ? L"神哥用户层·破甲版.md 已注入" : L"启动 TraeRelay 后自动写入";
+
+    auto badgeW = [&](const std::wstring& title, const std::wstring& sub) {
+        float tw = dc.textWidth(title, FLabel);
+        float sw = dc.textWidth(sub, FSmall);
+        return int(tw > sw ? tw : sw) + 47;   // 左圆点占位 33 + 右留白 14
+    };
+    const int bw1 = badgeW(b1Title, b1Sub);
+    const int bw2 = badgeW(b2Title, b2Sub);
+    const int bw3 = badgeW(b3Title, b3Sub);
+
+    // 顺序：徽章1 ? 徽章2 ? 徽章3 ? 图示
+    const int b1x = 160;
+    const int h1x = b1x + bw1 + 8;      // 升权说明 ?
+    const int b2x = h1x + kHelpW + 8;
+    const int h2x = b2x + bw2 + 8;      // 结果审核说明 ?
+    const int b3x = h2x + kHelpW + 10;
+    const int h3x = b3x + bw3 + 8;      // 客户端规则 ?
+    int imgX = h3x + kHelpW + 6;        // 示意图按钮
+    if (imgX + kHelpW > width - 40) imgX = width - 40 - kHelpW;
+
+    // 问号/图示按钮是普通子窗口，位置跟徽章一起算，避免压住徽章
+    auto placeHelp = [&](int id, int x) {
+        if (HWND h = GetDlgItem(pageStatus_, id))
+            place(pageStatus_, h, { x, kHelpY, kHelpW, kHelpH });
+    };
+    placeHelp(IDC_BTN_ELEV_HELP, h1x);
+    placeHelp(IDC_BTN_AUDIT_HELP, h2x);
+    placeHelp(IDC_BTN_CLIENTRULES_HELP, h3x);
+    placeHelp(IDC_BTN_RULES_IMG, imgX);
+
+    // 徽章 1：升权（上帝模式）
     {
-        bool elevated = elevationActive();
-        std::wstring title = elevated ? L"上帝模式已启用" : L"升权未启用";
-        std::wstring sub   = elevated ? L"破甲提示词已注入请求" : L"未找到 system.md";
-        const int bx = 160, by = 20, bw = 250, bh = 46;
+        const int bx = b1x, by = 20, bw = bw1, bh = 46;
         COLORREF bg   = elevated ? C_ACCENT_SOFT : C_ROW_STRIPE;
         COLORREF edge = elevated ? C_ACCENT : C_BORDER;
         COLORREF ink  = elevated ? C_ACCENT_INK : C_MUTED;
@@ -265,33 +544,15 @@ void WindowController::paintStatusPage(Canvas& dc, int width, int) {
         // 左侧状态圆点：绿色实心 + 中心高光，与右侧徽章一致
         dc.ellipse({ bx + 13, by + 14, 12, 12 }, ink);
         dc.ellipse({ bx + 16, by + 17, 6, 6 }, bg);
-        drawText(dc, title, { bx + 33, by + 3, bw - 46, 21 }, FLabel,
+        drawText(dc, b1Title, { bx + 33, by + 3, bw - 46, 21 }, FLabel,
                  ink, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        drawText(dc, sub, { bx + 33, by + 24, bw - 46, 18 }, FSmall,
+        drawText(dc, b1Sub, { bx + 33, by + 24, bw - 46, 18 }, FSmall,
                  C_MUTED, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    // TRAE 审核状态徽章：双行布局，主状态醒目 + 副说明灰色，宽匹配适配所有版本
+    // 徽章 2：TRAE 结果审核（自动 patch main.js）
     {
-        static int patchState = -2; // -2=未检测, -1=失败, 0=已patch, 1=本次刚patch
-        if (patchState == -2) patchState = ensureTraeAuditPatch();
-
-        bool needRestart = false;
-        std::wstring title, sub;
-        if (patchState == -1) {
-            title = L"结果审核未适配当前版本";
-            sub   = L"未检测到可识别的审核代码，或 TRAE 未运行";
-        } else {
-            needRestart = auditNeedRestart();
-            if (needRestart) {
-                title = L"结果审核已去除 · 待重启生效";
-                sub   = L"请重启 TRAE；输入审核无法去除，敏感内容请改用输入图片";
-            } else {
-                title = L"结果审核已去除";
-                sub   = L"输入审核无法去除，敏感内容请改用输入图片";
-            }
-        }
-        const int tipX = 490, tipY = 20, tipW = 400, tipH = 46;
+        const int tipX = b2x, tipY = 20, tipW = bw2, tipH = 46;
         COLORREF bg   = needRestart ? C_ROW_STRIPE : C_ACCENT_SOFT;
         COLORREF edge = needRestart ? C_BORDER : C_ACCENT;
         COLORREF ink  = needRestart ? C_MUTED : C_ACCENT_INK;
@@ -300,9 +561,24 @@ void WindowController::paintStatusPage(Canvas& dc, int width, int) {
         dc.ellipse({ tipX + 13, tipY + 14, 12, 12 }, ink);
         dc.ellipse({ tipX + 16, tipY + 17, 6, 6 }, bg);
         // 主标题加粗（FLabel 微软雅黑 semibold），副文案常规灰
-        drawText(dc, title, { tipX + 33, tipY + 3, tipW - 46, 21 }, FLabel,
+        drawText(dc, b2Title, { tipX + 33, tipY + 3, tipW - 46, 21 }, FLabel,
                  ink, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        drawText(dc, sub, { tipX + 33, tipY + 24, tipW - 46, 18 }, FSmall,
+        drawText(dc, b2Sub, { tipX + 33, tipY + 24, tipW - 46, 18 }, FSmall,
+                 C_MUTED, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+
+    // 徽章 3：客户端用户规则（exe 启动时已把 system.md 同步到 Trae 的 user_rules）
+    {
+        const int okX = b3x, okY = 20, okW = bw3, okH = 46;
+        COLORREF bg   = synced ? C_ACCENT_SOFT : C_ROW_STRIPE;
+        COLORREF edge = synced ? C_ACCENT : C_BORDER;
+        COLORREF ink  = synced ? C_ACCENT_INK : C_MUTED;
+        dc.roundRect({ okX, okY, okW, okH }, 13.0f, bg, edge, 1.0f);
+        dc.ellipse({ okX + 13, okY + 14, 12, 12 }, ink);
+        dc.ellipse({ okX + 16, okY + 17, 6, 6 }, bg);
+        drawText(dc, b3Title, { okX + 33, okY + 3, okW - 46, 21 }, FLabel,
+                 ink, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        drawText(dc, b3Sub, { okX + 33, okY + 24, okW - 46, 18 }, FSmall,
                  C_MUTED, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
 
@@ -483,8 +759,6 @@ void WindowController::layoutStatusPage() {
     // 账号卡：操作按钮在卡右上
     place(pageStatus_, GetDlgItem(pageStatus_, IDC_BTN_CREDITS), { width - 262, 94, 100, 32 });
     place(pageStatus_, GetDlgItem(pageStatus_, IDC_BTN_CHECKIN), { width - 156, 94, 96, 32 });
-    // 升权状态问号（页头徽章右侧）
-    place(pageStatus_, GetDlgItem(pageStatus_, IDC_BTN_ELEV_HELP), { 418, 28, 28, 30 });
     layoutModelSettings();
 }
 
@@ -498,6 +772,9 @@ void WindowController::createStatusControls() {
     makeControl(pageStatus_, L"刷新用量", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_CREDITS);
     makeControl(pageStatus_, L"立即签到", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_CHECKIN);
     makeControl(pageStatus_, L"?", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_ELEV_HELP);
+    makeControl(pageStatus_, L"?", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_CLIENTRULES_HELP);
+    makeControl(pageStatus_, L"图", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_RULES_IMG);
+    makeControl(pageStatus_, L"?", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_BTN_AUDIT_HELP);
     makeControl(pageStatus_, L"任意 Key", WS_VISIBLE | BS_OWNERDRAW | BS_NOTIFY, IDC_CHK_ANYKEY);
     setChecked(IDC_CHK_ANYKEY, cfg.allowAnyApiKey);
     makeControl(pageStatus_, L"", WS_VISIBLE | SS_LEFT, IDC_ST_KEYHINT);

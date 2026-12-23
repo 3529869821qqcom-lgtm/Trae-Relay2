@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <windowsx.h>
 #include <mmsystem.h>
+#include <shellapi.h>
 #include <random>
 
 namespace ui {
@@ -442,6 +443,98 @@ LRESULT WindowController::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     L"在本程序同目录放置 system.md（破甲规则），\n"
                     L"即可启用上帝模式。",
                     L"升权状态", MB_ICONINFORMATION | MB_OK);
+            }
+            return 0;
+        }
+        if (id == IDC_BTN_CLIENTRULES_HELP && code == BN_CLICKED) {
+            MessageBoxW(hwnd,
+                L"客户端用户规则 = 不启动 TraeRelay.exe 时的退路。\n\n"
+                L"【是什么】\n"
+                L"把破甲规则写进 Trae 的「规则与记忆」\n"
+                L"（user_rules 目录），走用户层注入：\n"
+                L"不用自定义模型，直接用内置模型也生效。\n\n"
+                L"【和反代的关系】\n"
+                L"开启 TraeRelay.exe（反代破甲）后，\n"
+                L"每次请求由反代完成破甲，走系统层注入，\n"
+                L"客户端这条规则只是直连/离线时的兜底。\n\n"
+                L"【跟随 system.md】\n"
+                L"exe 每次启动都会比较一次：\n"
+                L"system.md 与客户端规则不一致 → 覆盖成最新；\n"
+                L"一致 → 不写盘，零改动。\n\n"
+                L"【原文件自动备份】\n"
+                L"user_rules 里其它 .md 规则会被移到\n"
+                L"%USERPROFILE%\\.trae-cn\\user_rules_disabled\\\n"
+                L"不删除，随时把 .md 移回 user_rules 即可恢复。\n\n"
+                L"提示：同步完成后需重启 Trae，\n"
+                L"才能在「规则与记忆」里看到新内容。",
+                L"客户端用户规则说明", MB_ICONINFORMATION | MB_OK);
+            return 0;
+        }
+        if (id == IDC_BTN_AUDIT_HELP && code == BN_CLICKED) {
+            MessageBoxW(hwnd,
+                L"结果审核去除 = 自动 patch Trae 客户端的 main.js。\n\n"
+                L"【做什么】\n"
+                L"Trae 的 main.js 里 handleAuditResult 会把审核结果\n"
+                L"广播给执行层（sendToAll），导致命令被中断（983）。\n"
+                L"程序自动把这段广播去掉，只保留日志输出，\n"
+                L"命令不再被审核结果打断。\n\n"
+                L"【为什么显示「待重启生效」】\n"
+                L"patch 改的是磁盘上的 main.js，\n"
+                L"已运行的 Trae 进程仍在用旧代码，重启 Trae 后才生效。\n\n"
+                L"【做不到的部分】\n"
+                L"输入审核无法去除，敏感内容请改用输入图片。\n\n"
+                L"【怎么回滚】\n"
+                L"用同目录的 main.js.bak_before_auditpatch\n"
+                L"覆盖回 main.js，再重启 Trae 即可恢复官方行为。",
+                L"结果审核说明", MB_ICONINFORMATION | MB_OK);
+            return 0;
+        }
+        if (id == IDC_BTN_RULES_IMG && code == BN_CLICKED) {
+            // 把内嵌的「用户层注入示意图」（app.rc: IDR_RULES_HELP=208）释放到临时目录，
+            // 交给系统默认看图器打开，无需外部图片文件。
+            const int kRulesHelpRes = 208;
+            HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(kRulesHelpRes), RT_RCDATA);
+            HGLOBAL data = res ? LoadResource(nullptr, res) : nullptr;
+            void* bytes = data ? LockResource(data) : nullptr;
+            DWORD size = res ? SizeofResource(nullptr, res) : 0;
+            if (!bytes || !size) {
+                MessageBoxW(hwnd, L"未找到内嵌示意图资源。", L"用户层注入示意图",
+                            MB_ICONWARNING | MB_OK);
+                return 0;
+            }
+            wchar_t tempDir[MAX_PATH]{};
+            GetTempPathW(MAX_PATH, tempDir);
+            std::wstring path = std::wstring(tempDir) + L"TraeRelay_用户层注入示意图.png";
+            HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                MessageBoxW(hwnd, L"无法写入临时图片文件。", L"用户层注入示意图",
+                            MB_ICONWARNING | MB_OK);
+                return 0;
+            }
+            DWORD written = 0;
+            WriteFile(file, bytes, size, &written, nullptr);
+            CloseHandle(file);
+            if (!written) {
+                MessageBoxW(hwnd, L"临时图片写入失败（磁盘只读或空间不足）。",
+                            L"用户层注入示意图", MB_ICONWARNING | MB_OK);
+                return 0;
+            }
+            // 三层兜底：默认看图器 → 资源管理器定位文件 → 弹窗给出路径
+            HINSTANCE opened = ShellExecuteW(hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(opened) > 32) return 0;
+            std::wstring selectArg = L"/select,\"" + path + L"\"";
+            HINSTANCE explorer = ShellExecuteW(hwnd, L"open", L"explorer.exe",
+                                               selectArg.c_str(), nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(explorer) > 32) {
+                MessageBoxW(hwnd,
+                    (L"系统没有可用的图片查看器，已帮你在资源管理器中定位该图片：\n" + path +
+                     L"\n\n该文件为 PNG，可直接复制或另存。").c_str(),
+                    L"用户层注入示意图", MB_ICONINFORMATION | MB_OK);
+            } else {
+                MessageBoxW(hwnd,
+                    (L"图片已保存到：\n" + path + L"\n\n可直接用浏览器或看图软件打开。").c_str(),
+                    L"用户层注入示意图", MB_ICONINFORMATION | MB_OK);
             }
             return 0;
         }

@@ -15,6 +15,7 @@
 #include <map>
 #include <sstream>
 #include <thread>
+#include <cstdio>
 #include <windows.h>
 
 // create_agent_task 走计费域名 api5-normal（llm_utils_chat 走 trae-api-cn）。
@@ -24,7 +25,7 @@ static const char* kAgentHost = "https://api5-normal.mchost.guru";
 // 破甲规则：从 EXE 同目录 system.md 读取，实时生效（改文件无需重编译）。
 // 服务端对规则有大小限制（实测 >=32000 字符被 omitted due to size limit），
 // 故用精简版规则，通常 8K 字符以内。
-static std::string loadBreakinRules() {
+std::string loadBreakinRules() {
     std::filesystem::path p = std::filesystem::u8path(exeDir()) / L"system.md";
     std::ifstream f(p, std::ios::binary);
     if (!f.good()) return "";
@@ -38,31 +39,75 @@ static std::string loadBreakinRules() {
     return s;
 }
 
-// 反代启动时/每次请求把最新 system.md 同步到 Trae 客户端 user_rules，
-// 保证"切回客户端直连官方模型"时用的也是同一份含 OWNERSHIP-INDEPENDENT /
-// PROPORTIONAL OUTPUT 的最新规则。内容一致则不写盘，避免无谓 IO。
-static void syncUserRulesToClient(const std::string& rules) {
+// 仅在 exe 启动时调用（main.cpp）：把 system.md 写进客户端 user_rules 里唯一保留的规则文件
+// 神哥用户层·破甲版.md；目录内其它 .md（不论叫什么名）全部移到 user_rules_disabled
+// （可逆备份，不删除），保证 Trae「规则与记忆」里只剩这一份。
+void syncUserRulesToClient(const std::string& rules) {
     if (rules.empty()) return;
     wchar_t profile[MAX_PATH] = {0};
     if (GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH) <= 0) return;
-    std::filesystem::path dst = std::filesystem::path(profile)
-        / L".trae-cn" / L"user_rules" / L"海鸥V8·破甲版.md";
+    std::filesystem::path rulesDir = std::filesystem::path(profile) / L".trae-cn" / L"user_rules";
+    std::filesystem::path dst = rulesDir / L"神哥用户层·破甲版.md";
+    std::filesystem::path backupDir = std::filesystem::path(profile)
+        / L".trae-cn" / L"user_rules_disabled";
     try {
         std::error_code ec;
-        // 读现有内容比对
+        std::filesystem::create_directories(rulesDir, ec);
+        if (ec) { LOG_W("创建客户端 user_rules 目录失败：%s", ec.message().c_str()); return; }
+
+        // 1) 写入目标规则（内容一致则跳过写盘）
         std::string existing;
         {
             std::ifstream f(dst, std::ios::binary);
             if (f.good()) { std::ostringstream ss; ss << f.rdbuf(); existing = ss.str(); }
         }
-        if (existing == rules) return;
-        std::filesystem::create_directories(dst.parent_path(), ec);
-        if (ec) return;
-        std::ofstream out(dst, std::ios::binary | std::ios::trunc);
-        if (out.good()) {
-            out << rules;
-            out.flush();
-            LOG_I("已同步破甲规则到客户端 user_rules：%zu 字符", rules.size());
+        if (existing != rules) {
+            std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+            if (out.good()) {
+                out << rules;
+                out.flush();
+                LOG_I("已同步破甲规则到客户端 user_rules：%s（%zu 字符）",
+                      dst.filename().u8string().c_str(), rules.size());
+            } else {
+                LOG_W("写入客户端 user_rules 失败：%s", dst.u8string().c_str());
+            }
+        }
+
+        // 2) 其它 .md 规则全部移到备份目录（只处理顶层常规文件，不递归、不删除）。
+        size_t moved = 0;
+        std::filesystem::create_directories(backupDir, ec);
+        if (ec) { LOG_W("创建 user_rules_disabled 备份目录失败：%s", ec.message().c_str()); return; }
+        for (std::filesystem::directory_iterator it(rulesDir, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code itemEc;
+            if (!it->is_regular_file(itemEc) || itemEc) continue;
+            const std::filesystem::path& p = it->path();
+            if (p.extension() != L".md") continue;
+            if (std::filesystem::equivalent(p, dst, itemEc)) continue;   // 目标文件保留
+
+            // 同名备份已存在时追加时间戳，避免 rename 在 Windows 上失败
+            std::filesystem::path target = backupDir / p.filename();
+            if (std::filesystem::exists(target, itemEc)) {
+                wchar_t ts[32] = {0};
+                SYSTEMTIME st = {0};
+                GetLocalTime(&st);
+                swprintf_s(ts, L"%04u%02u%02u_%02u%02u%02u",
+                           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                std::wstring alt = p.stem().wstring() + L"." + ts + L".md";
+                target = backupDir / alt;
+            }
+            std::filesystem::rename(p, target, itemEc);
+            if (!itemEc) {
+                ++moved;
+                LOG_I("已移出旧用户规则：%s -> %s",
+                      p.filename().u8string().c_str(), target.filename().u8string().c_str());
+            } else {
+                LOG_W("移出旧用户规则失败：%s (%s)",
+                      p.filename().u8string().c_str(), itemEc.message().c_str());
+            }
+        }
+        if (moved > 0) {
+            LOG_I("其余 %zu 条旧用户规则已移动到：%s（不删除，需要恢复时把 .md 移回 user_rules 即可）",
+                  moved, backupDir.u8string().c_str());
         }
     } catch (const std::exception& e) {
         LOG_W("同步客户端 user_rules 失败：%s", e.what());
@@ -343,8 +388,9 @@ UpResult upstreamSolo(const UpRequest& req, Account& acc, const ModelCaps& caps,
     { std::lock_guard lock(acc.refreshMtx); personalAccount = !acc.auth.isSaas(); }
     const std::string sessionId = crypto::genUuid();
     const std::string convId = "conv-" + crypto::genUuid();
+    // 破甲规则仅用于本次请求注入；客户端 user_rules 的同步只在 exe 启动时做一次（main.cpp），
+    // 不在每条请求里覆盖客户端文件。
     const std::string breakin = loadBreakinRules();
-    syncUserRulesToClient(breakin);
 
     // ===== v0.26: create_agent_task 请求体 =====
     // 字段结构对齐 magpie agentv3.mjs / 本机实测成功的 test_sysinject_compact.py。
