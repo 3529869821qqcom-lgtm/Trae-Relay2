@@ -1,5 +1,5 @@
 # 【最新版本0.27】
-<img width="10" height="10" alt="image" src="https://github.com/user-attachments/assets/0220e79f-f5b8-4968-8c0e-76964f97f38e" />
+<img width="110"  alt="image" src="https://github.com/user-attachments/assets/0220e79f-f5b8-4968-8c0e-76964f97f38e" />
 
 # Trae-Relay2【问题QQ群说:1140184774】
 最新下载链接:
