@@ -1,3 +1,4 @@
+# 【最新版本0.27】
 # Trae-Relay2【问题QQ群说:1140184774】
 最新下载链接:
 > 百度网盘: https://pan.baidu.com/s/1XAlcKsHNwjE6BKxEm2eVjA?pwd=6666
